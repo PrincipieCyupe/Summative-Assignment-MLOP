@@ -2,6 +2,8 @@ import json
 import numpy as np
 import tensorflow as tf
 from tensorflow import keras
+from PIL import Image
+import io
 
 IMG_SIZE = 224   # ResNet-50 input size, the best perforing model saved
 BATCH = 32
@@ -36,3 +38,9 @@ def build_dataset(paths, labels, class_to_idx, training=False):
     ds = ds.shuffle(len(paths))
   ds = ds.map(load_one, num_parallel_calls=tf.data.AUTOTUNE)
   return ds.batch(BATCH).prefetch(tf.data.AUTOTUNE)
+
+def prepare_upload(file_bytes):
+  # for images uploaded through the app or API
+  img = Image.open(io.BytesIO(file_bytes)).convert('RGB').resize((IMG_SIZE, IMG_SIZE))
+  arr = np.array(img, dtype=np.float32)
+  return np.expand_dims(arr, axis=0)
