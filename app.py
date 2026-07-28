@@ -4,6 +4,7 @@ sys.path.insert(0, 'src')
 import streamlit as st
 import os
 import time
+import sqlite3
 import numpy as np
 import matplotlib.pyplot as plt
 from datetime import datetime
@@ -18,7 +19,6 @@ st.set_page_config(
   layout="wide"
 )
 
-
 st.markdown("""
 <style>
   .main-title { font-size: 2.2rem; font-weight: 700; color: #2e7d32; margin-bottom: 0; }
@@ -29,11 +29,38 @@ st.markdown("""
 </style>
 """, unsafe_allow_html=True)
 
-# track when the app started
 if 'start_time' not in st.session_state:
   st.session_state.start_time = time.time()
 
-# load model and classes once (cached across reruns)
+# sqlite database for tracking uploads
+def init_db():
+  conn = sqlite3.connect("uploads.db")
+  conn.execute("""
+    CREATE TABLE IF NOT EXISTS uploads (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      filename TEXT,
+      soil_class TEXT,
+      uploaded_at TEXT
+    )
+  """)
+  conn.commit()
+  return conn
+
+def log_upload(conn, filename, soil_class):
+  conn.execute(
+    "INSERT INTO uploads (filename, soil_class, uploaded_at) VALUES (?, ?, ?)",
+    (filename, soil_class, datetime.now().strftime("%Y-%m-%d %H:%M:%S"))
+  )
+  conn.commit()
+
+def get_upload_history(conn):
+  return conn.execute(
+    "SELECT filename, soil_class, uploaded_at FROM uploads ORDER BY id DESC"
+  ).fetchall()
+
+db = init_db()
+
+# load model and classes
 @st.cache_resource
 def get_model():
   return load_soil_model()
@@ -49,6 +76,7 @@ try:
   model_loaded = True
 except Exception as e:
   model_loaded = False
+  model = None
   classes = []
   class_to_idx = {}
 
@@ -58,7 +86,7 @@ st.sidebar.markdown("Soil classification for smallholder farmers")
 st.sidebar.markdown("---")
 page = st.sidebar.radio("Navigate", ["Dashboard", "Predict", "Visualizations", "Retrain"])
 
-# Dahboard
+# DASHBOARD
 if page == "Dashboard":
   st.markdown('<p class="main-title">Smart Soil Intelligence</p>', unsafe_allow_html=True)
   st.markdown('<p class="sub-text">AI-powered soil type classification to help farmers grow the right crops</p>', unsafe_allow_html=True)
@@ -89,7 +117,7 @@ if page == "Dashboard":
       size_mb = os.path.getsize("models/soil_model.keras") / (1024 * 1024)
       st.caption(f"Model: {size_mb:.0f} MB | Last updated: {datetime.fromtimestamp(mod_time).strftime('%Y-%m-%d %H:%M')}")
 
-# Predict
+# PREDICT
 elif page == "Predict":
   st.markdown('<p class="main-title">Predict Soil Type</p>', unsafe_allow_html=True)
   st.markdown("Upload a soil image and the model will tell you which type it is.")
@@ -102,7 +130,9 @@ elif page == "Predict":
     with col1:
       st.image(uploaded, caption="Uploaded image", use_container_width=True)
     with col2:
-      if st.button("Predict", use_container_width=True):
+      if not model_loaded:
+        st.error("Model is not loaded. Check that models/soil_model.keras exists.")
+      elif st.button("Predict", use_container_width=True):
         with st.spinner("Classifying..."):
           arr = prepare_upload(uploaded.getvalue())
           proba = model.predict(arr, verbose=0)[0]
@@ -112,7 +142,6 @@ elif page == "Predict":
 
         st.success(f"**{label.replace('_', ' ')}** ({conf:.1%} confident)")
 
-        # show probabilities for all classes
         fig, ax = plt.subplots(figsize=(5, 3))
         colors = ['#2e7d32' if i == idx else '#bbb' for i in range(len(classes))]
         ax.barh([c.replace('_', ' ') for c in classes], proba, color=colors)
@@ -121,7 +150,7 @@ elif page == "Predict":
         st.pyplot(fig)
         plt.close()
 
-# Visualizations
+# VISUALIZATIONS
 elif page == "Visualizations":
   st.markdown('<p class="main-title">Data Insights</p>', unsafe_allow_html=True)
   st.markdown("Three features of the soil image dataset and what each tells us.")
@@ -150,13 +179,13 @@ elif page == "Visualizations":
     st.markdown(text)
     st.markdown("---")
 
-# Retrain
+# ---- RETRAIN ----
 elif page == "Retrain":
   st.markdown('<p class="main-title">Retrain the Model</p>', unsafe_allow_html=True)
   st.markdown("Upload new soil images to improve the model over time.")
   st.markdown("---")
 
-  # step 1: upload images for a class
+  # step 1: upload
   st.subheader("1. Upload images")
   selected_class = st.selectbox("Soil class for these images", classes if classes else ["no classes loaded"])
   uploaded_files = st.file_uploader(
@@ -168,9 +197,10 @@ elif page == "Retrain":
     for f in uploaded_files:
       with open(os.path.join(save_dir, f.name), "wb") as out:
         out.write(f.getvalue())
+      log_upload(db, f.name, selected_class)
     st.success(f"Saved {len(uploaded_files)} images to {selected_class}")
 
-  # step 2: show what is ready
+  # step 2: review
   st.markdown("---")
   st.subheader("2. Review uploaded data")
   retrain_dir = os.path.join("data", "retrain")
@@ -188,6 +218,16 @@ elif page == "Retrain":
     st.info("No images uploaded yet.")
   else:
     st.text(f"  Total: {total} images ready")
+
+  # upload history from database
+  history = get_upload_history(db)
+  if history:
+    st.markdown("---")
+    st.subheader("Upload history (database)")
+    st.dataframe(
+      [{"File": row[0], "Class": row[1], "Uploaded": row[2]} for row in history],
+      use_container_width=True
+    )
 
   # step 3: retrain
   st.markdown("---")
@@ -213,7 +253,6 @@ elif page == "Retrain":
         c1.metric("Final Accuracy", f"{history.history['accuracy'][-1]:.3f}")
         c2.metric("Final Loss", f"{history.history['loss'][-1]:.3f}")
 
-      # reload the updated model
       st.cache_resource.clear()
       st.info("Model reloaded. Go to Predict to test it.")
   else:
